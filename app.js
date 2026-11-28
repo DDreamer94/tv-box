@@ -208,7 +208,7 @@ function startStream(mode='direct') {
   if(row.hls && !nativeDirect)media.crossOrigin='anonymous';else media.removeAttribute('crossorigin');
   const play=()=>media.play().catch(e=>{if(e.name==='NotAllowedError')reveal();});
   if(row.hls && !nativeDirect && window.Hls?.isSupported()) {
-    hls=new Hls(row.film ? {} : {liveSyncMode:"buffered", maxLiveSyncPlaybackRate:1, liveMaxLatencyDurationCount:Infinity}); const instance=hls;
+    hls=new Hls(row.film ? {} : {liveSyncMode:"buffered", maxLiveSyncPlaybackRate:1}); const instance=hls;
     hls.on(Hls.Events.ERROR,(_,e)=>{if(instance===hls && e.fatal)failed();});
     hls.on(Hls.Events.MANIFEST_PARSED,()=>{if(hls===instance)play();});
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED,()=>restoreTracks());
