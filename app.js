@@ -175,7 +175,8 @@ function reveal() {
 }
 function fail(text) {el('error').querySelector('p').textContent=text; el('error').hidden=false;reveal();}
 function openPlayer(row,from) {
-  active=row;opener=from;history.pushState({player:true},'',location.pathname+'#watch');
+  if(!active)history.pushState({player:true},'',location.pathname+'#watch');
+  active=row;opener=from;
   el('library').hidden=true;screen.hidden=false;locked=false;screen.classList.remove('locked');
   el('lock').textContent='Lock controls';el('lock').setAttribute('aria-pressed','false');el('title').textContent=row.name;
   el('sync').hidden=row.film;el('seek').hidden=!row.film;el('feedback').hidden=true;
@@ -272,15 +273,53 @@ dialog.addEventListener('close',()=>{if(active)reveal();});
 screen.addEventListener('pointerdown',reveal);
 screen.addEventListener('focusin',reveal);
 const surface=el('surface');
-surface.onpointerdown=e=>{surface.setPointerCapture(e.pointerId);gesture={id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<innerWidth/2,dim,volume:media.volume};reveal();};
-surface.onpointermove=e=>{
-  if(!gesture||gesture.id!==e.pointerId||locked||e.pointerType==='mouse')return;
-  const dy=gesture.y-e.clientY;if(Math.abs(dy)<10 || Math.abs(dy)<Math.abs(e.clientX-gesture.x))return;
-  const value=Math.min(1,Math.max(0,(gesture.left?gesture.dim:gesture.volume)+dy/(screen.clientHeight*.75)));
-  if(gesture.left){dim=Math.max(.05,value);media.style.filter='brightness('+dim+')';}else media.volume=value;
-  el('feedback').textContent=(gesture.left?'☀ Brightness ':'♫ Volume ')+Math.round((gesture.left?dim:media.volume)*100)+'%';el('feedback').hidden=false;reveal();
+function adjacentChannel(dx) {
+  const live = rows.filter(row => !row.film);
+  const index = live.findIndex(row => row.src === active?.src);
+  if (index < 0 || live.length < 2) return null;
+  return live[(index + (dx < 0 ? 1 : -1) + live.length) % live.length];
+}
+surface.onpointerdown=e=>{
+  if (!e.isPrimary) { gesture=null;el('feedback').hidden=true;return; }
+  if (locked || e.pointerType === 'mouse') return;
+  surface.setPointerCapture(e.pointerId);
+  gesture={id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<screen.clientWidth/2,dim,volume:media.volume};
+  reveal();
 };
-surface.onpointerup=surface.onpointercancel=()=>{gesture=null;reveal();};
+surface.onpointermove=e=>{
+  if(!gesture||gesture.id!==e.pointerId||locked)return;
+  const dx=e.clientX-gesture.x, dy=gesture.y-e.clientY;
+  if(!gesture.axis) {
+    if(Math.max(Math.abs(dx),Math.abs(dy))<10)return;
+    gesture.axis=Math.abs(dx)>Math.abs(dy)?'horizontal':'vertical';
+  }
+  const feedback=el('feedback');
+  if(gesture.axis==='horizontal') {
+    const target=adjacentChannel(dx);
+    if(!target || Math.abs(dx)<10){feedback.hidden=true;return;}
+    feedback.textContent=(dx<0?'Next · ':'Previous · ')+target.name;
+  } else {
+    const value=Math.min(1,Math.max(0,(gesture.left?gesture.dim:gesture.volume)+dy/(screen.clientHeight*.75)));
+    if(gesture.left){
+      dim=Math.max(.05,value);media.style.filter='brightness('+dim+')';
+      feedback.textContent='☀ Picture brightness '+Math.round(dim*100)+'%';
+    }else{
+      media.volume=value;
+      feedback.textContent=Math.abs(media.volume-value)>.01?'Use device volume buttons':'♫ Player volume '+Math.round(media.volume*100)+'%';
+    }
+  }
+  feedback.hidden=false;reveal();clearTimeout(timer);
+};
+function finishGesture(e) {
+  if(!gesture || gesture.id!==e.pointerId)return;
+  const dx=e.clientX-gesture.x;
+  const change=e.type==='pointerup' && !locked && gesture.axis==='horizontal' &&
+      Math.abs(dx)>=Math.min(96,screen.clientWidth*.22);
+  gesture=null;el('feedback').hidden=true;reveal();
+  const target=change && adjacentChannel(dx);
+  if(target)openPlayer(target,opener);
+}
+surface.onpointerup=surface.onpointercancel=surface.onlostpointercapture=finishGesture;
 document.onkeydown=e=>{
   if(dialog.open)return;
   if(active){reveal();if(locked){if(e.key==='Escape'){e.preventDefault();el('lock').focus();}return;}
