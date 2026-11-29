@@ -45,7 +45,7 @@ function notice(text, retry=false) {
   if(retry)status.append(' ',action('Retry connection',loadCatalogue));
   status.hidden=!text;
 }
-let showingRecordings=false, recorded=[], recordingNotice='', libraryRequest=0;
+let showingRecordings=false, recorded=[], timers=[], recordingNotice='', libraryRequest=0;
 function relayBase(){
   const src=rows.find(r=>r.id)?.src;
   if(src)return new URL('../',src).href;
@@ -57,21 +57,69 @@ async function recorder(payload){
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
     signal:AbortSignal.timeout(15000)
   }:{cache:'no-store',signal:AbortSignal.timeout(15000)});
-  if(!response.ok)throw Error('Recorder unavailable. Check the Mac mini and NAS share.');
+  if(!response.ok){const body=await response.json().catch(()=>({}));throw Error(body.error || 'Recorder unavailable. Check the Mac mini and NAS share.');}
   return response.json();
 }
 async function showRecordings(){
   const generation=++libraryRequest;
-  showingRecordings=true;recorded=[];recordingNotice='Loading recordings…';render();
+  showingRecordings=true;recorded=[];timers=[];recordingNotice='Loading recordings…';render();
   try {
     const result=await recorder();
     if(generation!==libraryRequest)return;
+    timers=result.schedules || [];
     recorded=result.files.map(f=>({name:f.name,language:f.partial?'Partial':'Recording',film:true,
       src:relayBase()+'recordings/'+f.id+'.mp4'}));
     recordingNotice=[...(result.activeNames||[]).map(n=>'Recording · '+n), ...(result.failed||[]).map(n=>'Recording interrupted · '+n)].join(' / ');
   }catch(e){if(generation!==libraryRequest)return;recordingNotice=e.message;}
   render();
 }
+el('guideTab').onclick=async()=>{
+  const box=settings('TV guide');box.textContent='Loading guide…';
+  async function get(path){
+    const r=await fetch(relayBase()+path,{cache:'no-store',signal:AbortSignal.timeout(15000)});
+    if(!r.ok)throw Error('The guide is unavailable. Try again.');
+    return r.json();
+  }
+  try{
+    const {channels}=await get('guide');
+    box.replaceChildren();
+    const channel=document.createElement('select');channel.setAttribute('aria-label','Channel');
+    for(const c of channels.filter(c=>c.count))channel.add(new Option(c.name,c.id));
+    if(!channel.options.length){box.textContent='Programme listings have not arrived yet.';return;}
+    const day=document.createElement('select');day.setAttribute('aria-label','Day');
+    const slots=document.createElement('div');box.append(channel,day,slots);
+    let events=[],generation=0;
+    const clock=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+    const date=t=>new Date(t*1000).toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+    function renderDay(){
+      slots.replaceChildren();
+      for(const e of events.filter(e=>date(e.start)===day.value)){
+        const title=[e.title,e.episode].filter(Boolean).join(' · ');
+        slots.append(action(clock(e.start)+'–'+clock(e.end)+'  '+title,()=>{
+          const name=channel.selectedOptions[0].text;
+          slots.replaceChildren();const detail=document.createElement('p');
+          detail.textContent=name+' · '+date(e.start)+' · '+clock(e.start)+'–'+clock(e.end)+' · '+title;
+          const save=action(e.start*1000<Date.now()?'Record remaining programme':'Record programme',async()=>{
+            save.disabled=true;
+            try{await recorder({action:'programme',channel:name,start:e.start});detail.textContent='Scheduled · '+detail.textContent;}
+            catch(err){detail.textContent=err.message;save.disabled=false;}
+          });
+          slots.append(detail,save,action('Back to listings',renderDay));
+        }));
+      }
+    }
+    async function load(){
+      const turn=++generation;slots.textContent='Loading listings…';day.replaceChildren();
+      try{const result=await get('guide/'+channel.value);if(turn!==generation)return;
+        events=result.events;
+        for(const d of new Set(events.map(e=>date(e.start))))day.add(new Option(d,d));
+        if(!events.length){slots.textContent='No upcoming listings.';return;}
+        renderDay();
+      }catch(e){if(turn===generation)slots.textContent=e.message;}
+    }
+    channel.onchange=load;day.onchange=renderDay;await load();
+  }catch(e){box.textContent=e.message;}
+};
 el('recordingsTab').onclick=()=>{el('query').value='';showRecordings();};
 el('channelsTab').onclick=()=>{++libraryRequest;showingRecordings=false;el('query').value='';render();};
 el('record').onclick=async()=>{
@@ -88,6 +136,27 @@ el('record').onclick=async()=>{
     }
     if(status.active.includes(row.id)) box.append(action('Stop recording',()=>submit('stop')));
     else for(const minutes of [15,30,60,120])box.append(action(minutes+' min',()=>submit('start',minutes)));
+    box.append(action('Schedule recording',()=>{
+      box.replaceChildren();
+      const when=document.createElement('input');when.type='datetime-local';when.required=true;
+      const local=new Date(Date.now()+3600000);local.setSeconds(0,0);
+      when.value=new Date(local.getTime()-local.getTimezoneOffset()*60000).toISOString().slice(0,16);
+      const duration=document.createElement('select');
+      for(const n of [15,30,60,120])duration.add(new Option(n+' min',n));
+      duration.value='60';
+      const timeLabel=document.createElement('label');timeLabel.textContent='Start · '+Intl.DateTimeFormat().resolvedOptions().timeZone;timeLabel.append(when);
+      const lenLabel=document.createElement('label');lenLabel.textContent='Duration';lenLabel.append(duration);
+      const msg=document.createElement('p');msg.setAttribute('role','status');
+      const save=action('Save schedule',async()=>{
+        const start=Math.floor(new Date(when.value).getTime()/1000);
+        if(!Number.isFinite(start)||start*1000<=Date.now()){msg.textContent='Choose a future start.';return;}
+        save.disabled=true;
+        try{await recorder({channel:row.name,action:'schedule',start,minutes:Number(duration.value)});
+          box.textContent='Scheduled for '+new Date(start*1000).toLocaleString()+'.';}
+        catch(e){msg.textContent=e.message;save.disabled=false;}
+      });
+      box.append(timeLabel,lenLabel,save,msg);
+    }));
   }catch(e){box.textContent=e.message;}
 };
 function render() {
@@ -106,6 +175,20 @@ function render() {
     button.append(name,lang); button.onclick=()=>openPlayer(r,button); list.append(button);
   }
   if (!matches.length && !(showingRecordings && recordingNotice)) list.textContent=showingRecordings && !query?'No saved recordings.':'No matching titles.';
+  if(showingRecordings && timers.length){
+    const section=document.createElement('section');
+    const heading=document.createElement('h2');heading.textContent='Scheduled recordings';section.append(heading);
+    for(const t of timers){
+      const line=document.createElement('p');
+      line.textContent=(t.title?t.title+' — ':'')+t.name+' · '+new Date(t.start*1000).toLocaleString()+' · '+t.minutes+' min · '+t.state+' ';
+      if(t.state!=='Started')line.append(action(t.state==='Missed'?'Dismiss':'Cancel timer',async()=>{
+        try{await recorder({action:'cancelSchedule',id:t.id});await showRecordings();}
+        catch(e){recordingNotice=e.message;render();}
+      }));
+      section.append(line);
+    }
+    list.prepend(section);
+  }
   if(showingRecordings && recordingNotice)list.prepend(document.createTextNode(recordingNotice));
 }
 async function openPack(token) {
