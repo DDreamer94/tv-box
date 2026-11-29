@@ -199,12 +199,55 @@ function switchSource() {
   if(active?.hasBackup)startStream(onBackup?'direct':'relay');
 }
 el('source').onclick=el('errorSource').onclick=switchSource;
+const liveHlsOptions={liveSyncMode:"buffered",maxLiveSyncPlaybackRate:1};
+const preparedChannels=new Map();
+let prepareTimer;
+function discardPrepared() {
+  clearTimeout(prepareTimer);
+  for(const [url,entry] of preparedChannels){
+    clearTimeout(entry.expiry);entry.player.destroy();preparedChannels.delete(url);
+  }
+}
+function prepareNeighbours(delay=700) {
+  clearTimeout(prepareTimer);
+  prepareTimer=setTimeout(()=>{
+    if(!active || active.film || document.hidden || media.paused || media.readyState<3 ||
+        navigator.connection?.saveData || !window.Hls?.isSupported())return;
+    for(const direction of [-1,1]){
+      const row=adjacentChannel(direction);
+      if(!row?.hls)continue;
+      const url=row.direct || row.src;
+      if(preparedChannels.has(url))continue;
+      const player=new Hls({...liveHlsOptions,autoStartLoad:false});
+      const entry={player,ready:false};
+      preparedChannels.set(url,entry);
+      const drop=()=>{
+        if(preparedChannels.get(url)!==entry)return;
+        preparedChannels.delete(url);clearTimeout(entry.expiry);player.destroy();
+      };
+      entry.expiry=setTimeout(drop,5000);
+      player.on(Hls.Events.ERROR,(_,error)=>{if(error.fatal)drop();});
+      player.once(Hls.Events.MANIFEST_PARSED,(_,data)=>{
+        entry.ready=true;clearTimeout(entry.expiry);
+        // A standalone media playlist ages as the live window advances.
+        entry.expiry=setTimeout(drop,data.levels.some(level=>level.details)?2500:120000);
+      });
+      player.loadSource(url);
+    }
+  },delay);
+}
+media.addEventListener('playing',()=>prepareNeighbours());
+for(const event of ['waiting','pause'])media.addEventListener(event,()=>discardPrepared());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)discardPrepared();else prepareNeighbours();});
 function startStream(mode='direct') {
   const attempt=++playbackAttempt;
-  teardown();el('error').hidden=true;
   const row=active;
   onBackup=!!row.hasBackup && mode==='relay';updateSourceButtons();
   const source=(mode!=='relay' && row.direct) || row.src;
+  const entry=preparedChannels.get(source);
+  const prepared=entry?.ready && mode==='direct' ? entry.player : null;
+  if(prepared){clearTimeout(entry.expiry);preparedChannels.delete(source);}
+  discardPrepared();teardown();el('error').hidden=true;
   const canFallback=source!==row.src;
   const nativeAvailable=row.hls && media.canPlayType('application/vnd.apple.mpegurl') !== '';
   const nativeDirect=canFallback && nativeAvailable && (mode==='native' || !window.Hls?.isSupported());
@@ -235,18 +278,21 @@ function startStream(mode='direct') {
   if(row.hls && !nativeDirect)media.crossOrigin='anonymous';else media.removeAttribute('crossorigin');
   const play=()=>media.play().catch(e=>{if(e.name==='NotAllowedError')reveal();});
   if(row.hls && !nativeDirect && window.Hls?.isSupported()) {
-    hls=new Hls(row.film ? {} : {liveSyncMode:"buffered", maxLiveSyncPlaybackRate:1}); const instance=hls;
+    hls=prepared || new Hls(row.film ? {} : liveHlsOptions); const instance=hls;
     hls.on(Hls.Events.ERROR,(_,e)=>{if(instance===hls && e.fatal)failed();});
     hls.on(Hls.Events.MANIFEST_PARSED,()=>{if(hls===instance)play();});
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED,()=>restoreTracks());
     hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED,()=>restoreTracks());
-    hls.loadSource(source);hls.attachMedia(media);
+    if(prepared){
+      hls.once(Hls.Events.MEDIA_ATTACHED,()=>{if(hls===instance){instance.startLoad(-1);play();}});
+    } else hls.loadSource(source);
+    hls.attachMedia(media);
   } else { media.src=source;play(); }
 }
 el('retry').onclick=()=>{if(active)startStream(onBackup?'relay':'direct');};
 el('cancelStream').onclick=()=>{closePlayer();if(history.state?.player)history.back();};
 function closePlayer(){
-  clearTimeout(startTimer);playbackAttempt++;active=null;teardown();clearTimeout(timer);gesture=null;screen.hidden=true;screen.classList.remove('locked','asleep');el('library').hidden=false;
+  discardPrepared();clearTimeout(startTimer);playbackAttempt++;active=null;teardown();clearTimeout(timer);gesture=null;screen.hidden=true;screen.classList.remove('locked','asleep');el('library').hidden=false;
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
   opener?.focus({preventScroll:true});
 }
@@ -324,6 +370,7 @@ surface.onpointerdown=e=>{
   if (locked || e.pointerType === 'mouse') return;
   surface.setPointerCapture(e.pointerId);
   const edge=playerEdge(e.clientX);
+  if(edge && !preparedChannels.size)prepareNeighbours(0);
   gesture={edge,id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<screen.clientWidth/2,dim,volume:media.volume};
   reveal();
 };
