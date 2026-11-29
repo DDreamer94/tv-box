@@ -62,7 +62,7 @@ function render() {
 async function openPack(token) {
   const bytes = Uint8Array.from(atob(token.replace(/-/g, '+').replace(/_/g, '/') + '='), c => c.charCodeAt(0));
   const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['decrypt']);
-  const response = await fetch('./catalogue.bin?v=14', {signal:AbortSignal.timeout(15000)});
+  const response = await fetch('./catalogue.bin?v=19', {signal:AbortSignal.timeout(15000)});
   if (!response.ok) throw Error('Catalogue download');
   const pack = new Uint8Array(await response.arrayBuffer());
   const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv:pack.slice(0,12)}, key, pack.slice(12));
@@ -175,7 +175,7 @@ function reveal() {
 }
 function fail(text) {el('error').querySelector('p').textContent=text; el('error').hidden=false;reveal();}
 function openPlayer(row,from) {
-  if(!active)history.pushState({player:true},'',location.pathname+'#watch');
+  if(!active && !(ios && standalone()))history.pushState({player:true},'',location.pathname+'#watch');
   active=row;opener=from;
   el('library').hidden=true;screen.hidden=false;locked=false;screen.classList.remove('locked');
   el('lock').textContent='Lock controls';el('lock').setAttribute('aria-pressed','false');el('title').textContent=row.name;
@@ -188,11 +188,22 @@ function teardown() {
   if(hls){hls.destroy();hls=null;}
   media.pause();media.removeAttribute('src');media.load();
 }
-let startTimer, loadingNotice, playbackAttempt=0;
+let startTimer, loadingNotice, playbackAttempt=0, onBackup=false;
+function updateSourceButtons() {
+  for(const button of [el('source'),el('errorSource')]){
+    button.hidden=!active?.hasBackup;
+    button.textContent=onBackup?'Try primary source':'Try backup source';
+  }
+}
+function switchSource() {
+  if(active?.hasBackup)startStream(onBackup?'direct':'relay');
+}
+el('source').onclick=el('errorSource').onclick=switchSource;
 function startStream(mode='direct') {
   const attempt=++playbackAttempt;
   teardown();el('error').hidden=true;
   const row=active;
+  onBackup=!!row.hasBackup && mode==='relay';updateSourceButtons();
   const source=(mode!=='relay' && row.direct) || row.src;
   const canFallback=source!==row.src;
   const nativeAvailable=row.hls && media.canPlayType('application/vnd.apple.mpegurl') !== '';
@@ -232,14 +243,17 @@ function startStream(mode='direct') {
     hls.loadSource(source);hls.attachMedia(media);
   } else { media.src=source;play(); }
 }
-el('retry').onclick=()=>{if(active)startStream();};
+el('retry').onclick=()=>{if(active)startStream(onBackup?'relay':'direct');};
 el('cancelStream').onclick=()=>{closePlayer();if(history.state?.player)history.back();};
 function closePlayer(){
   clearTimeout(startTimer);playbackAttempt++;active=null;teardown();clearTimeout(timer);gesture=null;screen.hidden=true;screen.classList.remove('locked','asleep');el('library').hidden=false;
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
   opener?.focus({preventScroll:true});
 }
-el('back').onclick=()=>history.back();
+function backToCatalogue() {
+  if(history.state?.player)history.back();else closePlayer();
+}
+el('back').onclick=backToCatalogue;
 window.onpopstate=()=>{if(active){if(locked){history.pushState({player:true},'',location.pathname+'#watch');reveal();}else closePlayer();}};
 el('lock').onclick=()=>{locked=!locked;screen.classList.toggle('locked',locked);el('lock').textContent=locked?'Unlock':'Lock controls';el('lock').setAttribute('aria-pressed',String(locked));el('feedback').hidden=true;reveal();};
 el('play').onclick=()=>{if(media.paused)media.play().catch(()=>fail('Playback could not start.'));else media.pause();reveal();};
@@ -296,12 +310,20 @@ function adjacentChannel(dx) {
   if (index < 0 || live.length < 2) return null;
   return live[(index + (dx < 0 ? 1 : -1) + live.length) % live.length];
 }
+function playerEdge(x) {
+  const bounds=surface.getBoundingClientRect();
+  return x<=bounds.left+32?1:x>=bounds.right-32?-1:0;
+}
+// WebKit decides whether to navigate back at touchstart, before the drag is classified.
+surface.addEventListener('touchstart',event=>{
+  if(active && !active.film && event.touches.length===1 && playerEdge(event.touches[0].clientX) && event.cancelable)
+    event.preventDefault();
+},{passive:false});
 surface.onpointerdown=e=>{
   if (!e.isPrimary) { gesture=null;el('feedback').hidden=true;return; }
   if (locked || e.pointerType === 'mouse') return;
   surface.setPointerCapture(e.pointerId);
-  const bounds=surface.getBoundingClientRect();
-  const edge=e.clientX<=bounds.left+32?1:e.clientX>=bounds.right-32?-1:0;
+  const edge=playerEdge(e.clientX);
   gesture={edge,id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<screen.clientWidth/2,dim,volume:media.volume};
   reveal();
 };
@@ -344,7 +366,7 @@ surface.onpointerup=surface.onpointercancel=surface.onlostpointercapture=finishG
 document.onkeydown=e=>{
   if(dialog.open)return;
   if(active){reveal();if(locked){if(e.key==='Escape'){e.preventDefault();el('lock').focus();}return;}
-    if(e.key==='Escape'){e.preventDefault();history.back();}
+    if(e.key==='Escape'){e.preventDefault();backToCatalogue();}
     if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key) && document.activeElement!==el('seek')){
       const buttons=[...screen.querySelectorAll('button')].filter(b=>b.offsetParent);
       const dir=['ArrowRight','ArrowDown'].includes(e.key)?1:-1;
