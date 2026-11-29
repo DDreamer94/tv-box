@@ -45,19 +45,68 @@ function notice(text, retry=false) {
   if(retry)status.append(' ',action('Retry connection',loadCatalogue));
   status.hidden=!text;
 }
+let showingRecordings=false, recorded=[], recordingNotice='', libraryRequest=0;
+function relayBase(){
+  const src=rows.find(r=>r.id)?.src;
+  if(src)return new URL('../',src).href;
+  if(base)return base;
+  throw Error('Open your personal catalogue to access recordings.');
+}
+async function recorder(payload){
+  const response=await fetch(relayBase()+'recordings',payload?{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
+    signal:AbortSignal.timeout(15000)
+  }:{cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error('Recorder unavailable. Check the Mac mini and NAS share.');
+  return response.json();
+}
+async function showRecordings(){
+  const generation=++libraryRequest;
+  showingRecordings=true;recorded=[];recordingNotice='Loading recordings…';render();
+  try {
+    const result=await recorder();
+    if(generation!==libraryRequest)return;
+    recorded=result.files.map(f=>({name:f.name,language:f.partial?'Partial':'Recording',film:true,
+      src:relayBase()+'recordings/'+f.id+'.mp4'}));
+    recordingNotice=[...(result.activeNames||[]).map(n=>'Recording · '+n), ...(result.failed||[]).map(n=>'Recording interrupted · '+n)].join(' / ');
+  }catch(e){if(generation!==libraryRequest)return;recordingNotice=e.message;}
+  render();
+}
+el('recordingsTab').onclick=()=>{el('query').value='';showRecordings();};
+el('channelsTab').onclick=()=>{++libraryRequest;showingRecordings=false;el('query').value='';render();};
+el('record').onclick=async()=>{
+  const row=active, box=settings('Record '+row.name);
+  box.textContent='Checking recorder…';
+  try{
+    const status=await recorder();
+    if(!dialog.open || active!==row || !box.textContent.includes('Checking recorder'))return;
+    box.replaceChildren();
+    async function submit(action,minutes){
+      box.textContent='Saving…';
+      try{await recorder({channel:row.name,action,minutes});box.textContent=action==='stop'?'Finishing recording.':'Recording requested for '+minutes+' minutes.';}
+      catch(e){box.textContent=e.message;}
+    }
+    if(status.active.includes(row.id)) box.append(action('Stop recording',()=>submit('stop')));
+    else for(const minutes of [15,30,60,120])box.append(action(minutes+' min',()=>submit('start',minutes)));
+  }catch(e){box.textContent=e.message;}
+};
 function render() {
+  el('shelfTitle').textContent=showingRecordings?'Recordings':'Channels & films';
+  el('channelsTab').setAttribute('aria-pressed',String(!showingRecordings));
+  el('recordingsTab').setAttribute('aria-pressed',String(showingRecordings));
   const query = el('query').value.trim().toLocaleLowerCase();
-  const matches = rows.filter(r => (r.name+' '+r.language+' '+(r.film?'film':'live channel')).toLocaleLowerCase().includes(query));
+  const matches = (showingRecordings?recorded:rows).filter(r => (r.name+' '+r.language+' '+(r.film?'film':'live channel')).toLocaleLowerCase().includes(query));
   const list = el('list'); list.replaceChildren();
   el('count').textContent = matches.length+' '+(matches.length === 1 ? 'title' : 'titles');
   for (const r of matches) {
     const button = document.createElement('button'); button.className='row';
     const name=document.createElement('span'); name.className='name'; name.textContent=r.name;
-    if (r.film) { const tag=document.createElement('small'); tag.className='film'; tag.textContent='Film'; name.append(tag); }
+    if (r.film && !showingRecordings) { const tag=document.createElement('small'); tag.className='film'; tag.textContent='Film'; name.append(tag); }
     const lang=document.createElement('span'); lang.className='lang'; lang.textContent=r.language;
     button.append(name,lang); button.onclick=()=>openPlayer(r,button); list.append(button);
   }
-  if (!matches.length) list.textContent='No matching titles.';
+  if (!matches.length && !(showingRecordings && recordingNotice)) list.textContent=showingRecordings && !query?'No saved recordings.':'No matching titles.';
+  if(showingRecordings && recordingNotice)list.prepend(document.createTextNode(recordingNotice));
 }
 async function openPack(token) {
   const bytes = Uint8Array.from(atob(token.replace(/-/g, '+').replace(/_/g, '/') + '='), c => c.charCodeAt(0));
@@ -143,7 +192,7 @@ async function loadCatalogue() {
       });
     }
     if(turn!==request)return;
-    rows=entries;notice('');
+    rows=entries;notice('');if(showingRecordings)showRecordings();
     if (catalogueKey) localStorage.removeItem('lastCatalogue');
   } catch {
     if(turn!==request)return;
@@ -179,7 +228,7 @@ function openPlayer(row,from) {
   active=row;opener=from;
   el('library').hidden=true;screen.hidden=false;locked=false;screen.classList.remove('locked');
   el('lock').textContent='Lock controls';el('lock').setAttribute('aria-pressed','false');el('title').textContent=row.name;
-  el('sync').hidden=row.film;el('seek').hidden=!row.film;el('feedback').hidden=true;
+  el('record').hidden=row.film || !row.id;el('sync').hidden=row.film;el('seek').hidden=!row.film;el('feedback').hidden=true;
   el('back').focus();startStream();reveal();
 }
 function teardown() {
