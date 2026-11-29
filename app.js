@@ -183,13 +183,15 @@ function openPlayer(row,from) {
   el('back').focus();startStream();reveal();
 }
 function teardown() {
+  clearTimeout(loadingNotice);
+  media.onerror=media.onloadeddata=media.oncanplay=null;
   if(hls){hls.destroy();hls=null;}
   media.pause();media.removeAttribute('src');media.load();
 }
-let startTimer, playbackAttempt=0;
+let startTimer, loadingNotice, playbackAttempt=0;
 function startStream(mode='direct') {
-  teardown();el('error').hidden=true;
   const attempt=++playbackAttempt;
+  teardown();el('error').hidden=true;
   const row=active;
   const source=(mode!=='relay' && row.direct) || row.src;
   const canFallback=source!==row.src;
@@ -199,12 +201,26 @@ function startStream(mode='direct') {
     if(attempt!==playbackAttempt || active!==row)return;
     clearTimeout(startTimer);
     if(canFallback)startStream(nativeAvailable && !nativeDirect ? 'native' : 'relay');
-    else fail('This stream could not be played over this connection. Try again or choose another title.');
+    else {
+      ++playbackAttempt;teardown();
+      fail(row.name+' could not be played.');
+    }
   };
   media.onerror=()=>{if(media.error)failed();};
   clearTimeout(startTimer);
-  startTimer=setTimeout(()=>{if(media.readyState<2)failed();},canFallback?9000:25000);
-  media.onloadeddata=()=>clearTimeout(startTimer);
+  const ready=()=>{
+    if(attempt!==playbackAttempt || media.readyState<2)return;
+    clearTimeout(startTimer);clearTimeout(loadingNotice);el('error').hidden=true;
+  };
+  media.onloadeddata=media.oncanplay=ready;
+  loadingNotice=setTimeout(()=>{
+    if(attempt===playbackAttempt && media.readyState<2)fail('Connecting to '+row.name+'…');
+  },1200);
+  startTimer=setTimeout(()=>{
+    if(attempt!==playbackAttempt || media.readyState>=2)return;
+    if(canFallback)failed();
+    else fail('Still connecting to '+row.name+'…');
+  },canFallback?9000:25000);
   if(row.hls && !nativeDirect)media.crossOrigin='anonymous';else media.removeAttribute('crossorigin');
   const play=()=>media.play().catch(e=>{if(e.name==='NotAllowedError')reveal();});
   if(row.hls && !nativeDirect && window.Hls?.isSupported()) {
@@ -216,7 +232,8 @@ function startStream(mode='direct') {
     hls.loadSource(source);hls.attachMedia(media);
   } else { media.src=source;play(); }
 }
-el('retry').onclick=()=>startStream();
+el('retry').onclick=()=>{if(active)startStream();};
+el('cancelStream').onclick=()=>{closePlayer();if(history.state?.player)history.back();};
 function closePlayer(){
   clearTimeout(startTimer);playbackAttempt++;active=null;teardown();clearTimeout(timer);gesture=null;screen.hidden=true;screen.classList.remove('locked','asleep');el('library').hidden=false;
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
@@ -283,7 +300,9 @@ surface.onpointerdown=e=>{
   if (!e.isPrimary) { gesture=null;el('feedback').hidden=true;return; }
   if (locked || e.pointerType === 'mouse') return;
   surface.setPointerCapture(e.pointerId);
-  gesture={id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<screen.clientWidth/2,dim,volume:media.volume};
+  const bounds=surface.getBoundingClientRect();
+  const edge=e.clientX<=bounds.left+32?1:e.clientX>=bounds.right-32?-1:0;
+  gesture={edge,id:e.pointerId,x:e.clientX,y:e.clientY,left:e.clientX<screen.clientWidth/2,dim,volume:media.volume};
   reveal();
 };
 surface.onpointermove=e=>{
@@ -295,8 +314,10 @@ surface.onpointermove=e=>{
   }
   const feedback=el('feedback');
   if(gesture.axis==='horizontal') {
-    const target=adjacentChannel(dx);
+    const target=gesture.edge*dx>0 && adjacentChannel(dx);
     if(!target || Math.abs(dx)<10){feedback.hidden=true;return;}
+    if(feedback.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      feedback.animate([{opacity:0,translate:(dx<0?'10px':'-10px')+' 0'},{opacity:1,translate:'0 0'}],{duration:110,easing:'ease-out'});
     feedback.textContent=(dx<0?'Next · ':'Previous · ')+target.name;
   } else {
     const value=Math.min(1,Math.max(0,(gesture.left?gesture.dim:gesture.volume)+dy/(screen.clientHeight*.75)));
@@ -314,7 +335,7 @@ function finishGesture(e) {
   if(!gesture || gesture.id!==e.pointerId)return;
   const dx=e.clientX-gesture.x;
   const change=e.type==='pointerup' && !locked && gesture.axis==='horizontal' &&
-      Math.abs(dx)>=Math.min(96,screen.clientWidth*.22);
+      gesture.edge*dx>=Math.min(64,screen.clientWidth*.22);
   gesture=null;el('feedback').hidden=true;reveal();
   const target=change && adjacentChannel(dx);
   if(target)openPlayer(target,opener);
