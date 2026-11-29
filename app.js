@@ -69,7 +69,7 @@ async function showRecordings(){
     timers=result.schedules || [];
     recorded=result.files.map(f=>({name:f.name,language:f.partial?'Partial':'Recording',film:true,
       src:relayBase()+'recordings/'+f.id+'.mp4'}));
-    recordingNotice=[...(result.activeNames||[]).map(n=>'Recording · '+n), ...(result.failed||[]).map(n=>'Recording interrupted · '+n)].join(' / ');
+    recordingNotice=[...(result.online===false?['NAS offline']:[]), ...(result.activeNames||[]).map(n=>'Recording · '+n), ...(result.failed||[]).map(n=>'Recording interrupted · '+n)].join(' / ');
   }catch(e){if(generation!==libraryRequest)return;recordingNotice=e.message;}
   render();
 }
